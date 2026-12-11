@@ -116,7 +116,9 @@ tsx is a dev dependency because this Ubuntu Node build can't run `.ts` files its
 
 Supabase CLI migrations:
 - `000_initial_schema.sql` creates everything, wrapped in a single transaction.
-- `001_staff_admin.sql` adds the two staff-only functions behind Manage businesses (see Access below).
+- `001_staff_admin.sql` added two staff-only functions behind Manage businesses. `002_security_invoker.sql` drops them and makes the remaining functions `security invoker` (see Access below).
+
+`supabase/functions/staff-admin/` is the one Edge Function (Deno, outside `tsc` and ESLint). Run it locally with `pnpm supabase functions serve` (`pnpm supabase start` serves it too). Deploy it with `pnpm supabase functions deploy staff-admin`, which goes to the linked hosted project.
 
 `supabase/config.toml` (from `supabase init`) is the CLI's project config; a new checkout only needs `pnpm install` and `pnpm supabase link --project-ref <ref>`.
 
@@ -135,14 +137,22 @@ Supabase CLI migrations:
   - `status` → `item_status` enum.
   - Free-text dates (`by_when`, `period`, `session_date`) stay `text`, because the app accepts "TBC".
   - A partial unique index on `is_current` allows one current period/round per business.
-- **Access (RLS).** `staff` rows can access every business. `clients` rows can read **and edit** their own business(es). Edit access was confirmed on 2026-11-25. View-only would mean splitting the `"Business access"` policies into separate select and write policies. `anon` gets nothing. The checks are the `security definer` helpers `is_staff()` and `can_access_business(business_id)`. `priorities_120` and `tasks_30` have no `business_id` and resolve it through their parent period/round.
-  - **Staff admin (`001`).** RLS already lets staff insert, update and delete `businesses` and `clients`, so the admin screen does those through the tables. Only reading `auth.users` needs `security definer` functions, which raise `insufficient_privilege` for non-staff:
-    - `client_logins()`: every link, with the login's email;
-    - `link_client(business_id, email)`: finds the login by email, ignoring case; clear errors; linking twice does nothing.
+- **Access (RLS).** `staff` rows can access every business. `clients` rows can read **and edit** their own business(es). Edit access was confirmed on 2026-11-25. View-only would mean splitting the `"Business access"` policies into separate select and write policies. `anon` gets nothing. The checks are the helpers `is_staff()` and `can_access_business(business_id)`. `priorities_120` and `tasks_30` have no `business_id` and resolve it through their parent period/round.
+  - **No function bypasses RLS (`002`).** Every function is `security invoker`, so it runs as the caller.
+    - Functions owned by `postgres` that were `security definer` ran as `postgres`, which bypasses RLS.
+    - The helpers now read `staff` and `clients` under those tables' own policies. So each login sees only its **own** `staff` row: a `staff` policy that called `is_staff()` would call itself forever.
+  - **Staff admin.** RLS already lets staff insert, update and delete `businesses` and `clients`, so the admin screen does those through the tables. Only the logins' emails need more: they're in `auth.users`, which signed-in users can't read.
+    - The `staff-admin` Edge Function handles that. It checks the caller with `is_staff()` and the caller's token, and refuses non-staff with 403.
+    - It uses the secret key **only** for the Auth admin API's `listUsers`. Its table reads and writes use the caller's token, so RLS applies.
+    - `list`: every link, with the login's email.
+    - `link` (business id, email): finds the login by email, ignoring case. It gives clear errors, and linking twice does nothing.
+    - **Logs:** each request writes one line under Edge Functions → staff-admin → Logs, e.g. `{"action":"link","role":"authenticated","caller":"<user id>","email":"jo…","status":404}`.
+      - `role` and `caller` are read from the token (for the log only). `email` is the first two characters of the email being linked. The token, whole emails and refusal text are never logged.
+      - The dashboard's own "User" panel labels these requests as using "the authenticated role rather than a user's access token". `caller` shows the real user.
 
-    `supabase/checks/staff_admin.sql` checks all of this as staff, a client and anon.
+    `supabase/checks/access.sql` checks the RLS side as staff, a client and anon.
 - **Safe only while public sign-up is off.** A security review of this branch on 2026-11-26 found no vulnerabilities. These two are known, and safe only while the hosted project keeps "Allow new users to sign up" off (staff create every login):
-  - `link_client()` links whichever login has the email at that moment, and doesn't check that the email was confirmed. With sign-up on, someone could sign up with a client's email before staff link it. Before sign-up goes on (only the shareable-link option in To-do 1 needs it), a new migration must make it skip unconfirmed logins (`and u.email_confirmed_at is not null`), and invite links must link the login that redeems the invite rather than look one up by email.
+  - The `staff-admin` function's `link` links whichever login has the email at that moment, and doesn't check that the email was confirmed. With sign-up on, someone could sign up with a client's email before staff link it. Before sign-up goes on (only the shareable-link option in To-do 1 needs it), the function must skip unconfirmed logins (no `email_confirmed_at`), and invite links must link the login that redeems the invite rather than look one up by email.
   - `supabase/config.toml`'s `[auth]` settings are the `supabase init` defaults for the local stack: sign-up on (`enable_signup = true`) and email confirmation off (`enable_confirmations = false` under `[auth.email]`). `pnpm supabase config push` would copy them to the hosted project, so don't run it unless both are changed first.
 
 ## To-do
@@ -156,6 +166,9 @@ Supabase CLI migrations:
   - Supabase Auth has "Allow new users to sign up" turned off, because staff create the logins.
 - The Session Notes card, which never saved anything, is gone. Notes go in a session's Notes field or a round's notes box. Its markup, code, style and test are kept in `archive/session-notes-card.md`, with how to bring it back.
 - Manage businesses (staff): add, rename and delete businesses, and link or remove client logins by email (`admin.ts`, `001_staff_admin.sql`). Logins are still created in the Supabase dashboard. `001` was pushed to the hosted project on 2026-11-26 (`pnpm supabase db push --remote`).
+- No function bypasses RLS (2026-12-11): `002_security_invoker.sql` makes the helpers `security invoker`, and the `staff-admin` Edge Function replaces `client_logins()`/`link_client()`.
+  - On the hosted project since 2026-12-11: `002` pushed (`pnpm supabase db push --remote`) and `staff-admin` deployed (`pnpm supabase functions deploy staff-admin`). It was checked from localhost against hosted: Manage businesses listed the logins (200).
+  - **Order for a change like this:** deploy the function and push the app before the migration that removes what the old app calls. Here the migration went first, and the preview's Manage businesses failed until the branch was pushed.
 
 **Still to do,** roughly in order. Production (`main`) still serves the old single-file site until the merge, the last item.
 
@@ -163,7 +176,7 @@ Supabase CLI migrations:
 
    The ACS client secret lives only in Supabase's SMTP settings and a password manager, never in the repo or `.env`.
 
-   Creating logins from the dashboard (e.g. on Manage businesses) needs the service-role key, so it must happen server-side (an Edge Function), never in the browser.
+   Creating logins from the dashboard (e.g. on Manage businesses) needs the secret (service-role) key, so it must happen server-side, never in the browser: e.g. an `invite` action in the `staff-admin` Edge Function.
 2. **Maybe Supabase Realtime**, so changes from another device show up within a second instead of a minute. Subscribe to the business's tables and call `reloadOpenBusiness()`. This needs a migration adding the tables to the `supabase_realtime` publication. Delete events aren't filtered by business, and `priorities_120`/`tasks_30` have no `business_id` to filter on.
 3. **Merge `supabase-schema` into `main` (production).** Clients' current data is in their own browsers on the old site, so first:
    - give every client a login (README "Adding a client (staff)");
@@ -174,4 +187,3 @@ Supabase CLI migrations:
    Then merge. After the merge, the old site's browser data is no longer used.
 
    **Don't redeploy `main` before the merge.** The Vercel project now builds with Vite, and `main` has only the old `index.html`, so the build would fail.
-4. **Change the `security definer` to `security invoker`.** Functions created in migration inherently owned by `postgres` which bypass the RLS.

@@ -1,7 +1,7 @@
 // Everything the app asks of Supabase, behind one interface. supabaseBackend() is the real one;
 // the tests use an in-memory fake with the same interface.
 
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { FunctionsHttpError, type SupabaseClient } from '@supabase/supabase-js';
 import type { ParsedExport } from './adapters.ts';
 import type { Database } from './database.types.ts';
 import { importDashboard } from './importer.ts';
@@ -13,7 +13,7 @@ export interface BusinessSummary {
   name: string;
 }
 
-/** A client login linked to a business (staff only: see client_logins() in 001_staff_admin.sql). */
+/** A client login linked to a business (staff only: see supabase/functions/staff-admin/). */
 export interface ClientLogin {
   businessId: string;
   userId: string;
@@ -87,6 +87,26 @@ interface RawBusiness {
 
 function fail(what: string, error: { message: string } | null): void {
   if (error) throw new Error(`${what}: ${error.message}`);
+}
+
+/** A row of the staff-admin Edge Function's 'list' answer. */
+interface LoginRow {
+  business_id: string;
+  user_id: string;
+  email: string;
+}
+
+/**
+ * Calls the staff-admin Edge Function (supabase/functions/staff-admin/), which reads the logins'
+ * emails. A refusal's message, sent in its JSON body, becomes error.message.
+ */
+async function staffAdmin<T>(db: Db, body: Record<string, unknown>): Promise<{ data: T | null; error: { message: string } | null }> {
+  const { data, error } = await db.functions.invoke<T>('staff-admin', { body });
+  if (error instanceof FunctionsHttpError) {
+    const answer = (await (error.context as Response).json().catch(() => null)) as { error?: string } | null;
+    return { data: null, error: { message: answer?.error ?? error.message } };
+  }
+  return { data, error };
 }
 
 /** The tables whose rows carry business_id directly (priorities and tasks hang off their period/round). */
@@ -210,13 +230,13 @@ export function supabaseBackend(db: Db): Backend {
     },
 
     async listClientLogins() {
-      const { data, error } = await db.rpc('client_logins');
+      const { data, error } = await staffAdmin<{ logins: LoginRow[] }>(db, { action: 'list' });
       fail('Loading the client logins', error);
-      return (data ?? []).map((row) => ({ businessId: row.business_id, userId: row.user_id, email: row.email }));
+      return (data?.logins ?? []).map((row) => ({ businessId: row.business_id, userId: row.user_id, email: row.email }));
     },
 
     async linkClient(businessId, email) {
-      const { error } = await db.rpc('link_client', { p_business_id: businessId, p_email: email });
+      const { error } = await staffAdmin(db, { action: 'link', businessId, email });
       if (error) throw new Error(error.message);
     },
 

@@ -131,7 +131,7 @@ export function createFakeBackend(options: FakeOptions) {
       if (b) b.rows = stateToRows(s);
     },
 
-    // The staff admin screen, with the database's messages (001_staff_admin.sql and RLS).
+    // The staff admin screen, with the real messages (the staff-admin Edge Function and RLS).
     async isStaff() { return isStaffNow(); },
     async createBusiness(name) {
       if (!isStaffNow()) throw new Error('Adding the business: new row violates row-level security policy for table "businesses"');

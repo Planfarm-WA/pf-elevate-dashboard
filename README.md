@@ -98,6 +98,11 @@ The dashboard keeps its data in Supabase, so it's shared and backed up centrally
    ```
    **Don't leave out `--remote`.** Without it, the CLI (version 3) applies the migrations to the local Supabase on your computer instead.
 
+   Then deploy the Edge Function that **Manage businesses** uses to find logins by email. Do this the first time, and whenever `supabase/functions/` changes:
+   ```sh
+   pnpm supabase functions deploy staff-admin
+   ```
+
    You can also paste a migration into the **SQL Editor** and click **Run**, but the CLI won't record it as applied. If you did that, record it before the next push: `pnpm supabase migration repair <version> --status applied --remote`, where the version is the number at the start of the file name, e.g. `000`.
 2. Create your own login under **Authentication → Users**.
 3. Make yourself staff by running this in the SQL Editor, with your email:

@@ -1,6 +1,6 @@
 ---
 name: invites-and-password-reset
-description: The plan for To-do 1, invites and forgot password (planned 2026-12-10, not started; waiting on the client). Use before any work or discussion on client invites, password reset, Supabase Auth email/SMTP, Azure Communication Services, email templates, or the invite-client Edge Function.
+description: The plan for To-do 1, invites and forgot password (planned 2026-12-10, not started; waiting on the client). Use before any work or discussion on client invites, password reset, Supabase Auth email/SMTP, Azure Communication Services, email templates, or an invite action in the staff-admin Edge Function.
 ---
 
 # Invites and forgot password (planned, not started)
@@ -12,10 +12,10 @@ Planned on 2026-12-10; this is To-do 1. **Waiting on a discussion with the clien
 - **Who does what in Azure:** Planfarm's Azure subscription (the ACS resources) is run in-house; an external IT service runs the Microsoft tenant (app registrations, client secrets) and DNS.
 
 **Still open: invite by email (proposed) or a shareable link per business.**
-- *Invite by email:* staff type the client's email on Manage businesses. An Edge Function creates the login with Supabase's invite and links it to the business by its new id. The client clicks the emailed link and chooses a password. Public sign-up stays off, so the `link_client()` risk under "Safe only while public sign-up is off" never applies, and no new table is needed.
+- *Invite by email:* staff type the client's email on Manage businesses. An Edge Function creates the login with Supabase's invite and links it to the business by its new id. The client clicks the emailed link and chooses a password. Public sign-up stays off, so the risk of the `staff-admin` function's `link` under "Safe only while public sign-up is off" never applies, and no new table is needed.
 - *Shareable link:* staff copy a link for a business and send it any way they like, e.g. by text. The client signs up with their own email. Better when staff don't know the email, or a farm has several people. But it needs:
   - public sign-up on for the whole project, so anyone can make a login (it sees nothing, through RLS);
-  - the `link_client()` fix first, email confirmation on, and probably a CAPTCHA;
+  - the fix to `staff-admin`'s `link` first (skip logins without `email_confirmed_at`), email confirmation on, and probably a CAPTCHA;
   - an `invites` table with functions to create and redeem links, and a join page.
 
   Anyone holding the link joins the business until it expires or is used up.
@@ -53,17 +53,17 @@ The stages below assume invite by email. Stages 1–2 and stage 3 can run in par
 **Stage 4: Invite from Manage businesses (code)**
 
 17. Check on the local stack first: `inviteUserByEmail` works with sign-up off, and sends again to a login that was invited but never accepted.
-18. Edge Function `supabase/functions/invite-client/` (Deno):
+18. An `invite` action in the existing `staff-admin` Edge Function (`supabase/functions/staff-admin/`, Deno), which already checks the caller and reads logins for `list` and `link`:
     - check the caller is staff (`is_staff()` with the caller's token);
-    - with the service-role key (Supabase provides it to Edge Functions; never in the browser), invite the email, or if a login already has it, just link that one;
+    - with the secret key (Supabase provides it to Edge Functions; never in the browser), invite the email, or if a login already has it, just link that one;
     - insert the `clients` row, doing nothing if it's already there, so running it twice is safe.
 
-    Leave `supabase/functions/` out of `tsc` and ESLint.
+    `supabase/functions/` is already outside `tsc` and ESLint. Follow the Edge Function checklist in `supabase/CLAUDE.md`.
 19. `admin.ts`: "Link login" becomes "Invite / link" and says which one happened; tests; the README's "Adding a client (staff)" loses the step that creates the user in Supabase.
-20. `pnpm supabase functions deploy invite-client`. Test by inviting a second address of your own from the preview, in a private window: the invite's login replaces the staff session in the browser that opens it.
+20. `pnpm supabase functions deploy staff-admin`. Test by inviting a second address of your own from the preview, in a private window: the invite's login replaces the staff session in the browser that opens it.
 
 **Ongoing:**
 - The client secret expires (the Azure portal allows two years at most). Then invites and resets stop without warning, and Supabase logs "5.7.57 Client not authenticated". Renew it beforehand and paste the new one into Supabase's SMTP settings.
 - New ACS resources start with low sending limits, plenty for this. Microsoft support raises them.
 
-**Maybe later:** "Invited, not accepted yet" with a Resend button on Manage businesses (a new migration, so `client_logins()` also returns `email_confirmed_at` and `last_sign_in_at`); "Change password" in the header; deleting a login from the dashboard (`auth.admin.deleteUser` in the same function).
+**Maybe later:** "Invited, not accepted yet" with a Resend button on Manage businesses (`staff-admin`'s `list` also returns `email_confirmed_at` and `last_sign_in_at` from the Auth admin API; no migration); "Change password" in the header; deleting a login from the dashboard (`auth.admin.deleteUser` in the same function).
